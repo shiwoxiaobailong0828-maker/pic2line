@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>涂色魔法书 · Pic2Line</title>
+<link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ============ 首页 ============ -->
+  <section id="screen-home" class="screen active">
+    <header class="topbar">
+      <div class="brand">🎨 涂色魔法书</div>
+      <div class="tag">把照片变成你的专属涂色纸</div>
+    </header>
+
+    <div class="hero">
+      <p class="lead">选一张照片，一键变成可涂色的线稿，用手指上色，导出带走。</p>
+      <button id="pick-btn" class="btn btn-primary btn-lg">选择照片</button>
+      <input id="file-input" type="file" accept="image/*" hidden>
+      <div id="drop-zone" class="drop-zone" tabindex="0">
+        <span>🖼️ 也可以把照片拖到这里（电脑）</span>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2 class="h2">试试示例</h2>
+      <div id="samples" class="samples"></div>
+    </div>
+
+    <div class="section">
+      <h2 class="h2">最近作品</h2>
+      <div id="recent-list" class="recent"></div>
+    </div>
+  </section>
+
+  <!-- ============ 处理 / 线稿 ============ -->
+  <section id="screen-process" class="screen">
+    <header class="topbar">
+      <button id="btn-process-back" class="btn btn-ghost" aria-label="返回">← 返回</button>
+      <div class="title">调整线稿</div>
+      <span class="spacer"></span>
+    </header>
+
+    <div class="process-stage">
+      <canvas id="preview-canvas"></canvas>
+    </div>
+
+    <div class="controls card">
+      <label class="row">
+        <span class="lbl">线条浓度</span>
+        <input id="threshold" type="range" min="1" max="100" value="55">
+        <output id="threshold-val">55</output>
+      </label>
+      <label class="row">
+        <span class="lbl">线条平滑</span>
+        <input id="radius" type="range" min="0.5" max="3" step="0.1" value="1.4">
+        <output id="radius-val">1.4</output>
+      </label>
+      <div class="row seg">
+        <span class="lbl">模式</span>
+        <label class="segopt"><input type="radio" name="mode" value="line" checked> 线稿</label>
+        <label class="segopt"><input type="radio" name="mode" value="sketch"> 素描</label>
+      </div>
+      <label class="row-check"><input type="checkbox" id="simplify"> <span>照片简化（抹平树叶、草地等细碎纹理，实景照片更好涂）</span></label>
+      <div class="actions">
+        <button id="btn-change" class="btn btn-ghost">换一张</button>
+        <button id="btn-start-color" class="btn btn-primary">开始涂色 →</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 涂色编辑器 ============ -->
+  <section id="screen-editor" class="screen">
+    <header class="topbar editor-top">
+      <button id="btn-editor-back" class="btn btn-ghost" aria-label="返回">←</button>
+      <div class="title">涂色</div>
+      <div class="zoom">
+        <button id="zoom-out" class="btn btn-icon" aria-label="缩小">−</button>
+        <span id="zoom-val">1×</span>
+        <button id="zoom-in" class="btn btn-icon" aria-label="放大">＋</button>
+      </div>
+    </header>
+
+    <div id="stage" class="stage">
+      <div id="canvas-wrap" class="canvas-wrap">
+        <canvas id="line-canvas"></canvas>
+        <canvas id="color-canvas"></canvas>
+      </div>
+    </div>
+
+    <div class="toolbar card">
+      <div class="tools">
+        <button class="btn tool active" data-tool="brush">画笔</button>
+        <button class="btn tool" data-tool="bucket">油漆桶</button>
+        <button class="btn tool" data-tool="eraser">橡皮</button>
+        <button id="btn-undo" class="btn tool" disabled>撤销</button>
+        <button id="btn-redo" class="btn tool" disabled>重做</button>
+        <button id="btn-clear" class="btn tool">清空</button>
+      </div>
+      <div class="swatches" id="swatches"></div>
+      <div class="row bottom-row">
+        <label class="row-inline">
+          <span class="lbl">笔刷</span>
+          <input id="brush-size" type="range" min="2" max="40" value="8">
+        </label>
+        <input id="custom-color" type="color" value="#0866ff" aria-label="自定义颜色">
+        <button id="btn-save" class="btn btn-primary">保存作品 ⤓</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</div>
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>

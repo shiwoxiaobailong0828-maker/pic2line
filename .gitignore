@@ -1,0 +1,15 @@
+# 依赖与构建产物
+node_modules/
+dist/
+*.zip
+
+# 本地开发/测试产物（不入库）
+_shots/
+_pkg/
+upload-photo.jpg
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
