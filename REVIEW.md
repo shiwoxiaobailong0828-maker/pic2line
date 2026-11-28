@@ -51,7 +51,7 @@ E2E（Playwright，非仓库依赖）：`p2l_v11_test.mjs`，34 项全 PASS。
 
 ## 打包自检（v1.1.0）
 
-- 发布包：`pic2line-app-release-v1.1.0.zip`，12 个文件、65,973 字节，解压 147,621 字节；根目录直接含 `index.html`，仅 `index.html` / `css/` / `js/`（已剔除 `js/_selftest/`）/ `assets/`；无 README/CONTRACT/REVIEW/LICENSE/docs/版本库/脚本；无绝对路径、`../`、外部 URL。
+- 发布包：`pic2line-app-release-v1.1.0.zip`，12 个文件、66,079 字节，解压 147,955 字节；根目录直接含 `index.html`，仅 `index.html` / `css/` / `js/`（已剔除 `js/_selftest/`）/ `assets/`；无 README/CONTRACT/REVIEW/LICENSE/docs/版本库/脚本；无绝对路径、`../`、外部 URL。
 
 ## 已知边界
 

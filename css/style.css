@@ -214,8 +214,8 @@ body {
 .recent-colors .swatch::after { content: ''; }
 .row-inline output { font-size: 12px; color: var(--c-accent); min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
 .bottom-row { display: flex; align-items: center; gap: 10px; }
-.row-inline { display: flex; align-items: center; gap: 8px; flex: 1; }
-.row-inline input[type="range"] { flex: 1; accent-color: var(--c-accent); }
+.row-inline { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.row-inline input[type="range"] { flex: 1; min-width: 0; accent-color: var(--c-accent); }
 #custom-color { width: 44px; height: 40px; border: 1px solid var(--c-line); border-radius: 10px; background: none; padding: 3px; cursor: pointer; }
 #btn-save { flex: none; }
 
@@ -228,6 +228,14 @@ body {
   transition: opacity .2s ease, transform .2s ease; max-width: 86vw; text-align: center; z-index: 50;
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* ============ 手机端：底部工具行换行，避免保存按钮被挤出屏幕 ============ */
+@media (max-width: 760px) {
+  .bottom-row { flex-wrap: wrap; }
+  .bottom-row .row-inline { flex: 1 1 100%; }
+  .bottom-row #custom-color { flex: 0 0 44px; }
+  .bottom-row #btn-save { flex: 1 1 auto; }
+}
 
 /* ============ Wide screens (PAD/PC) ============ */
 @media (min-width: 761px) {
