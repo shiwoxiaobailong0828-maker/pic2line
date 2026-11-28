@@ -13,8 +13,8 @@
  * - undo() = putImageData 上一个快照，redo() = putImageData 下一个快照；
  * - 栈深 10（含栈底），超出丢最旧。
  *
- * 油漆桶：扫描线 span flood fill；障碍 = lineCanvas 的黑线像素（亮度<128 且不透明）
- * 或 colorCanvas 中已有非透明像素；只填透明连通区，用当前颜色（不透明）填充。
+ * 油漆桶：读取涂层像素走纯函数 bucketFillPixels；障碍 = lineCanvas 黑线掩码（亮度<128）。
+ * 透明连通区可填充；已有颜色区域可在容差内直接换色；填充后外扩 1px 盖住抗锯齿白边。
  */
 import { History } from './history.js'
 
@@ -44,6 +44,118 @@ function normalizeHex(hex) {
 function hexToRgb(hex) {
   const n = parseInt(hex.slice(1), 16)
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+/* 油漆桶颜色容差：每通道最大差值，用于「同色区域换色」，也容忍轻微抗锯齿/半透明差异 */
+const BUCKET_TOLERANCE = 28
+
+/**
+ * 纯像素级油漆桶（零 DOM，可在 Node 单测）。
+ * 支持两种语义：
+ *   1) 种子为透明：填充与种子连通的透明区域（mask===0）；
+ *   2) 种子已有颜色：替换与种子颜色在容差内的连通色块（可直接换色重填）。
+ * 填充后对区域外扩 1px，盖住线稿抗锯齿灰边（仍避让 mask 与其它已上色像素）。
+ * @param {Uint8ClampedArray} data RGBA 像素（原地修改）
+ * @param {number} w
+ * @param {number} h
+ * @param {Uint8Array} mask 线条障碍掩码（1=不可填）
+ * @param {number} seedX 种子 x（像素）
+ * @param {number} seedY 种子 y（像素）
+ * @param {number[]} target 目标颜色 [r,g,b]
+ * @param {number} [tolerance=28] 每通道容差
+ * @returns {number} 实际填充/改色的像素数（0 表示未做任何事）
+ */
+export function bucketFillPixels(data, w, h, mask, seedX, seedY, target, tolerance = BUCKET_TOLERANCE) {
+  if (!data || !mask || !target || target.length < 3) return 0
+  if (!(w > 0) || !(h > 0)) return 0
+  const T = typeof tolerance === 'number' && isFinite(tolerance) && tolerance >= 0
+    ? tolerance : BUCKET_TOLERANCE
+  const x0 = Math.floor(seedX)
+  const y0 = Math.floor(seedY)
+  if (!(x0 >= 0) || !(y0 >= 0) || x0 >= w || y0 >= h) return 0
+  const seedI = y0 * w + x0
+  if (mask[seedI] !== 0) return 0
+  const sp = seedI * 4
+  const sa = data[sp + 3]
+  const transparentSeed = sa < 16
+  const sr = data[sp]
+  const sg = data[sp + 1]
+  const sb = data[sp + 2]
+  const tr = target[0] | 0
+  const tg = target[1] | 0
+  const tb = target[2] | 0
+  // 种子已是目标色：不产生无效历史快照
+  if (!transparentSeed && sr === tr && sg === tg && sb === tb) return 0
+
+  const N = w * h
+  const visited = new Uint8Array(N)
+  const filled = new Uint8Array(N)
+  const match = (i) => {
+    if (mask[i] !== 0) return false
+    const p = i * 4
+    const a = data[p + 3]
+    if (transparentSeed) return a < 16
+    return a >= 16 &&
+      Math.abs(data[p] - sr) <= T &&
+      Math.abs(data[p + 1] - sg) <= T &&
+      Math.abs(data[p + 2] - sb) <= T
+  }
+
+  const stack = [seedI]
+  visited[seedI] = 1
+  let count = 0
+  while (stack.length > 0) {
+    const i = stack.pop()
+    if (!match(i)) continue
+    const p = i * 4
+    data[p] = tr
+    data[p + 1] = tg
+    data[p + 2] = tb
+    data[p + 3] = 255
+    filled[i] = 1
+    count += 1
+    const y = (i / w) | 0
+    const x = i - y * w
+    if (x > 0) pushNeighbor(i - 1)
+    if (x < w - 1) pushNeighbor(i + 1)
+    if (y > 0) pushNeighbor(i - w)
+    if (y < h - 1) pushNeighbor(i + w)
+  }
+  function pushNeighbor(n) {
+    if (visited[n] || mask[n] !== 0 || !match(n)) return
+    visited[n] = 1
+    stack.push(n)
+  }
+  if (count === 0) return 0
+
+  // 边缘外扩 1px：只吞透明邻居，既不越过线条也不覆盖别的颜色块
+  const added = new Uint8Array(N)
+  const list = []
+  const consider = (n) => {
+    if (mask[n] !== 0 || filled[n] || added[n]) return
+    if (data[n * 4 + 3] >= 16) return
+    added[n] = 1
+    list.push(n)
+  }
+  for (let i = 0; i < N; i++) {
+    if (!filled[i]) continue
+    const y = (i / w) | 0
+    const x = i - y * w
+    if (x > 0) consider(i - 1)
+    if (x < w - 1) consider(i + 1)
+    if (y > 0) consider(i - w)
+    if (y < h - 1) consider(i + w)
+  }
+  for (let k = 0; k < list.length; k++) {
+    const p = list[k] * 4
+    data[p] = tr
+    data[p + 1] = tg
+    data[p + 2] = tb
+    data[p + 3] = 255
+    filled[list[k]] = 1
+    count += 1
+  }
+  return count
 }
 
 export class PaintEditor {
@@ -188,6 +300,44 @@ export class PaintEditor {
     return true
   }
 
+  /** 是否可撤销（供返回确认等处使用） */
+  canUndo() {
+    return !this._destroyed && this._history.canUndo()
+  }
+
+  /** 是否可重做 */
+  canRedo() {
+    return !this._destroyed && this._history.canRedo()
+  }
+
+  /** 中止当前进行中的笔画并回滚半笔（供双指缩放手势抢占时调用） */
+  cancelStroke() {
+    if (this._drawing) this._cancelStroke(true)
+  }
+
+  /**
+   * 载入已保存的涂色层（断点续涂）：把 source（Image/Canvas）缩放绘制到涂层，
+   * 并以当前状态重置历史（此后第一笔撤销回到这个已载入状态）。
+   * @param {CanvasImageSource} source
+   * @returns {boolean}
+   */
+  restoreColor(source) {
+    if (!this._ready || this._destroyed || !this._ctx || !source) return false
+    if (!(this._w > 0) || !(this._h > 0)) return false
+    try {
+      this._cancelStroke(true)
+      this._ctx.clearRect(0, 0, this._w, this._h)
+      this._ctx.globalCompositeOperation = 'source-over'
+      this._ctx.drawImage(source, 0, 0, this._w, this._h)
+    } catch (err) {
+      return false
+    }
+    this._history.reset()
+    this._seedInitialSnapshot()
+    this._notify()
+    return true
+  }
+
   /** 清空涂层（可撤销：压入清空后的快照；画布本就空白时不产生多余撤销步） */
   clear() {
     if (!this._ready || this._destroyed || this._drawing) return
@@ -204,7 +354,9 @@ export class PaintEditor {
   }
 
   /**
-   * 导出合成画布：白底 → lineCanvas → colorCanvas，尺寸与涂层一致。
+   * 导出合成画布：白底 → colorCanvas →（multiply）lineCanvas，尺寸与涂层一致。
+   * 用 multiply 叠加线稿，保证黑色线条始终盖在最上层、不会被涂层糊掉，
+   * 与编辑画布上 CSS mix-blend-mode:multiply 的所见一致。
    * 未就绪或无 DOM 环境时返回 null / 1×1 白画布兜底。
    * @returns {HTMLCanvasElement|null}
    */
@@ -229,18 +381,21 @@ export class PaintEditor {
     if (!c) return out
     c.fillStyle = '#ffffff'
     c.fillRect(0, 0, w, h)
+    // 先画涂层（白底之上），再用 multiply 叠加线稿：黑线压在最上层
+    try {
+      c.drawImage(this._colorCanvas, 0, 0, w, h)
+    } catch (err) {
+      /* 涂层绘制失败则只导出白底与线稿 */
+    }
+    c.globalCompositeOperation = 'multiply'
     if (this._lineCanvas) {
       try {
         c.drawImage(this._lineCanvas, 0, 0, w, h)
       } catch (err) {
-        /* 底图绘制失败则导出纯白底 */
+        /* 底图绘制失败则导出白底+涂层 */
       }
     }
-    try {
-      c.drawImage(this._colorCanvas, 0, 0)
-    } catch (err) {
-      /* 涂层绘制失败则只导出底图 */
-    }
+    c.globalCompositeOperation = 'source-over'
     return out
   }
 
@@ -438,9 +593,8 @@ export class PaintEditor {
   }
 
   /**
-   * 油漆桶：扫描线 span flood fill。
-   * 可填充 = 非线条障碍（lineMask）且涂层 alpha===0；填充像素 alpha 置 255 后天然成为新障碍，
-   * 无需单独的 visited 数组。种子在障碍上/越界时不做任何事。
+   * 油漆桶：读取整张涂层像素，交给纯函数 bucketFillPixels 做「扫描/换色 + 外扩 1px」，
+   * 再写回并提交快照。支持已涂区域直接换色；点在黑线上或与目标同色时无操作、不产生历史。
    */
   _bucketFill(fx, fy) {
     const w = this._w
@@ -457,67 +611,7 @@ export class PaintEditor {
     } catch (err) {
       return
     }
-    const data = img.data
-    const seedI = y0 * w + x0
-    if (mask[seedI] !== 0 || data[seedI * 4 + 3] !== 0) return
-    const cr = this._colorRGB[0]
-    const cg = this._colorRGB[1]
-    const cb = this._colorRGB[2]
-    const stack = [x0, y0]
-    let count = 0
-    while (stack.length > 0) {
-      const y = stack.pop()
-      const x = stack.pop()
-      const row = y * w
-      const startI = row + x
-      if (mask[startI] !== 0 || data[startI * 4 + 3] !== 0) continue
-      let left = x
-      while (left > 0) {
-        const li = row + left - 1
-        if (mask[li] !== 0 || data[li * 4 + 3] !== 0) break
-        left -= 1
-      }
-      let spanUp = false
-      let spanDown = false
-      let cx = left
-      while (cx < w) {
-        const ci = row + cx
-        if (mask[ci] !== 0 || data[ci * 4 + 3] !== 0) break
-        const p = ci * 4
-        data[p] = cr
-        data[p + 1] = cg
-        data[p + 2] = cb
-        data[p + 3] = 255
-        count += 1
-        if (y > 0) {
-          const ui = ci - w
-          if (mask[ui] === 0 && data[ui * 4 + 3] === 0) {
-            if (!spanUp) {
-              stack.push(cx, y - 1)
-              spanUp = true
-            }
-          } else {
-            spanUp = false
-          }
-        } else {
-          spanUp = false
-        }
-        if (y < h - 1) {
-          const di = ci + w
-          if (mask[di] === 0 && data[di * 4 + 3] === 0) {
-            if (!spanDown) {
-              stack.push(cx, y + 1)
-              spanDown = true
-            }
-          } else {
-            spanDown = false
-          }
-        } else {
-          spanDown = false
-        }
-        cx += 1
-      }
-    }
+    const count = bucketFillPixels(img.data, w, h, mask, x0, y0, this._colorRGB, BUCKET_TOLERANCE)
     if (count === 0) return
     try {
       ctx.putImageData(img, 0, 0)

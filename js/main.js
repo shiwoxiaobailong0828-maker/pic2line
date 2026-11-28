@@ -31,7 +31,17 @@ const state = {
   lineResult: null,      // {canvas,width,height}
   editor: null,
   zoom: 1,
+  panX: 0,
+  panY: 0,
 };
+// 调试/自动化测试用只读句柄（不参与业务逻辑）
+try { window.__pic2line = state; window.__pic2line.PaintEditor = PaintEditor; } catch (_) {}
+function syncBackGuard() {
+  const b = $('btn-editor-back');
+  if (!b) return;
+  const dirty = !!(state.editor && typeof state.editor.canUndo === 'function' && state.editor.canUndo());
+  b.dataset.dirty = dirty ? '1' : '0';
+}
 
 /* ---------- 首页：样例 ---------- */
 const SAMPLE_LIST = ['s1.webp', 's2.webp', 's3.webp', 's4.webp'];
@@ -88,10 +98,12 @@ function onImageReady(img) {
 
 /* ---------- 处理页：参数与实时预览 ---------- */
 let renderTimer = null;
-function currentParams() {
+const PREVIEW_MAX_EDGE = 720; // 拖滑杆时的低分辨率预览，保证流畅
+const EDIT_MAX_EDGE = 1600;   // 进编辑器前的高清线稿
+function currentParams(maxEdge) {
   const mode = document.querySelector('input[name=mode]:checked')?.value || 'line';
   return {
-    maxEdge: 1600,
+    maxEdge: maxEdge || EDIT_MAX_EDGE,
     radius: parseFloat($('radius').value),
     threshold: parseInt($('threshold').value, 10),
     mode,
@@ -100,30 +112,49 @@ function currentParams() {
 }
 function requestRender() {
   clearTimeout(renderTimer);
-  renderTimer = setTimeout(doRender, 140);
+  // 预览只求快：先按 720 出图，点「开始涂色」时再按 1600 重渲染高清
+  renderTimer = setTimeout(() => doRender(PREVIEW_MAX_EDGE), 140);
 }
-function doRender() {
-  if (!state.sourceImage) return;
+function doRender(maxEdge) {
+  if (!state.sourceImage) {
+    // 断点续涂回来时没有原图，但预览可复用已恢复的线稿
+    if (state.lineResult) drawPreview(state.lineResult);
+    return;
+  }
   try {
-    const res = renderLineArt(state.sourceImage, currentParams());
+    const res = renderLineArt(state.sourceImage, currentParams(maxEdge || PREVIEW_MAX_EDGE));
     state.lineResult = res;
-    const pv = $('preview-canvas');
-    pv.width = res.width;
-    pv.height = res.height;
-    const ctx = pv.getContext('2d');
-    ctx.clearRect(0, 0, res.width, res.height);
-    ctx.drawImage(res.canvas, 0, 0);
+    drawPreview(res);
   } catch (err) {
     console.error(err);
     toast('生成线稿失败，调一下参数试试～');
   }
 }
+function drawPreview(res) {
+  const pv = $('preview-canvas');
+  pv.width = res.width;
+  pv.height = res.height;
+  const ctx = pv.getContext('2d');
+  ctx.clearRect(0, 0, res.width, res.height);
+  ctx.drawImage(res.canvas, 0, 0);
+}
 
 /* ---------- 进入涂色 ---------- */
 function startColoring() {
-  // 先用最新参数同步重渲染一次，避免在 140ms 防抖窗口内点进来拿到上一张线稿
+  // 取消防抖窗口内的低清预览任务
   if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
-  if (state.sourceImage) doRender();
+  if (!state.sourceImage && !state.lineResult) { toast('还没有线稿哦'); return; }
+  // 进编辑器前用 1600 重渲染一次高清线稿（滑杆预览用的是 720）
+  if (state.sourceImage) {
+    try {
+      state.lineResult = renderLineArt(state.sourceImage, currentParams(EDIT_MAX_EDGE));
+      drawPreview(state.lineResult);
+    } catch (err) {
+      console.error(err);
+      toast('生成线稿失败，调一下参数试试～');
+      return;
+    }
+  }
   if (!state.lineResult) { toast('还没有线稿哦'); return; }
   // 把线稿复制到 line-canvas
   const line = $('line-canvas');
@@ -148,17 +179,75 @@ function startColoring() {
   state.editor.onStateChange((s) => {
     $('btn-undo').disabled = !s.canUndo;
     $('btn-redo').disabled = !s.canRedo;
+    syncBackGuard();
   });
 
   state.zoom = 1;
+  state.panX = 0;
+  state.panY = 0;
   applyZoom();
 }
 
-/* ---------- 缩放 ---------- */
+/* ---------- 缩放 / 平移 ---------- */
+function setZoomRaw(z) {
+  state.zoom = Math.min(3, Math.max(1, Number(z) || 1));
+}
 function applyZoom() {
   const wrap = $('canvas-wrap');
-  wrap.style.transform = `scale(${state.zoom})`;
+  const stage = $('stage');
+  const z = state.zoom;
+  if (z <= 1.0001) { state.zoom = 1; state.panX = 0; state.panY = 0; }
+  clampPan();
+  wrap.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+  if (stage) stage.classList.toggle('zoomed', state.zoom > 1.0001);
   $('zoom-val').textContent = `${state.zoom}×`;
+}
+function clampPan() {
+  const wrap = $('canvas-wrap');
+  const stage = $('stage');
+  if (!wrap || !stage || state.zoom <= 1) { state.panX = 0; state.panY = 0; return; }
+  const vw = wrap.offsetWidth * state.zoom;
+  const vh = wrap.offsetHeight * state.zoom;
+  const mx = Math.max(0, (vw - stage.clientWidth) / 2 + 8);
+  const my = Math.max(0, (vh - stage.clientHeight) / 2 + 8);
+  state.panX = Math.min(mx, Math.max(-mx, state.panX));
+  state.panY = Math.min(my, Math.max(-my, state.panY));
+}
+/**
+ * 以屏幕点 (cx,cy) 为锚点缩放，保持该点下的像素不动（滚轮 / 双指捏合都用它）。
+ */
+function zoomAt(newZoom, cx, cy) {
+  const wrap = $('canvas-wrap');
+  if (!wrap) return;
+  const oldZ = state.zoom;
+  const z = Math.min(3, Math.max(1, Number(newZoom) || 1));
+  if (Math.abs(z - oldZ) < 1e-4) return;
+  const r = wrap.getBoundingClientRect();
+  const centerX = r.left + r.width / 2;
+  const centerY = r.top + r.height / 2;
+  const ratio = z / oldZ;
+  const newCenterX = cx - (cx - centerX) * ratio;
+  const newCenterY = cy - (cy - centerY) * ratio;
+  state.panX += newCenterX - centerX;
+  state.panY += newCenterY - centerY;
+  state.zoom = z;
+  applyZoom();
+}
+function panBy(dx, dy) {
+  if (state.zoom <= 1) return;
+  state.panX += dx;
+  state.panY += dy;
+  applyZoom();
+}
+function resetView() {
+  state.zoom = 1;
+  state.panX = 0;
+  state.panY = 0;
+  applyZoom();
+}
+function setGestureActive(on) {
+  const wrap = $('canvas-wrap');
+  if (wrap) wrap.classList.toggle('no-trans', !!on);
 }
 
 /* ---------- 首页最近作品 ---------- */
@@ -178,9 +267,10 @@ async function refreshRecent() {
     img.src = it.thumb;
     img.alt = it.name || '作品';
     cell.appendChild(img);
+    const canResume = !!it.hasResume;
     const cap = document.createElement('span');
     cap.className = 'recent-cap';
-    cap.textContent = '以此图重绘';
+    cap.textContent = canResume ? '断点续涂' : '以此图重绘';
     cell.appendChild(cap);
     const del = document.createElement('button');
     del.className = 'del';
@@ -193,10 +283,82 @@ async function refreshRecent() {
     });
     cell.appendChild(del);
     cell.addEventListener('click', () => {
-      if (it.thumb) loadImageUrl(it.thumb);
+      if (canResume) resumeDraft(it.id);
+      else if (it.thumb) loadImageUrl(it.thumb);
     });
     box.appendChild(cell);
   });
+}
+
+/* ---------- 断点续涂 ---------- */
+function canvasToBlob(canvas) {
+  return new Promise((resolve) => {
+    try {
+      if (!canvas || typeof canvas.toBlob !== 'function') { resolve(null); return; }
+      canvas.toBlob((b) => resolve(b || null), 'image/png');
+    } catch (_) { resolve(null); }
+  });
+}
+function blobToImage(blob) {
+  return new Promise((resolve, reject) => {
+    let url = '';
+    try { url = URL.createObjectURL(blob); } catch (e) { reject(e); return; }
+    const img = new Image();
+    img.onload = () => { try { URL.revokeObjectURL(url); } catch (_) {} resolve(img); };
+    img.onerror = () => { try { URL.revokeObjectURL(url); } catch (_) {} reject(new Error('图片解码失败')); };
+    img.src = url;
+  });
+}
+async function resumeDraft(id) {
+  let rec = null;
+  try { rec = await storage.getDraft(id); } catch (_) { rec = null; }
+  if (!rec) { toast('读取作品失败～'); return; }
+  if (!rec.lineBlob || !rec.colorBlob) {
+    if (rec.thumb) loadImageUrl(rec.thumb);
+    else toast('这条作品没有可续涂的数据～');
+    return;
+  }
+  try {
+    const [lineImg, colorImg] = await Promise.all([blobToImage(rec.lineBlob), blobToImage(rec.colorBlob)]);
+    const line = $('line-canvas');
+    const lw = lineImg.naturalWidth || lineImg.width;
+    const lh = lineImg.naturalHeight || lineImg.height;
+    line.width = lw;
+    line.height = lh;
+    const lc = line.getContext('2d');
+    lc.clearRect(0, 0, lw, lh);
+    lc.drawImage(lineImg, 0, 0);
+
+    showScreen('editor');
+    if (state.editor) { try { state.editor.destroy(); } catch (_) {} }
+    const color = $('color-canvas');
+    state.editor = new PaintEditor({ lineCanvas: line, colorCanvas: color, container: $('canvas-wrap') });
+    state.editor.setSource(line);
+    state.editor.restoreColor(colorImg);
+    state.editor.setTool('brush');
+    state.editor.setColor(activeColor);
+    state.editor.setSize(parseInt($('brush-size').value, 10));
+    state.editor.onStateChange((s) => {
+      $('btn-undo').disabled = !s.canUndo;
+      $('btn-redo').disabled = !s.canRedo;
+      syncBackGuard();
+    });
+
+    // 回到处理页时还能看到当前线稿
+    const copy = document.createElement('canvas');
+    copy.width = lw; copy.height = lh;
+    copy.getContext('2d').drawImage(line, 0, 0);
+    state.sourceImage = null;
+    state.lineResult = { canvas: copy, width: lw, height: lh };
+
+    state.zoom = 1; state.panX = 0; state.panY = 0;
+    applyZoom();
+    toast('已恢复上次的涂色，接着画吧～');
+  } catch (err) {
+    console.error(err);
+    toast('恢复失败，改按缩略图重绘～');
+    if (rec.thumb) loadImageUrl(rec.thumb);
+  }
 }
 
 /* ---------- 保存作品 ---------- */
@@ -205,10 +367,24 @@ async function saveWork() {
   try {
     const merged = state.editor.toExportCanvas();
     const ok = await exportCanvas(merged, '涂色魔法书.png');
-    // 存草稿缩略图（长边 512）
+    // 存草稿：缩略图 + 线稿/涂层 PNG Blob（支持首页断点续涂）
     try {
       const thumb = thumbFromCanvas(merged, 512);
-      await storage.saveDraft({ name: '作品 ' + new Date().toLocaleString('zh-CN'), thumb });
+      const lineCanvas = $('line-canvas');
+      let lineBlob = null;
+      let colorBlob = null;
+      try {
+        lineBlob = await canvasToBlob(lineCanvas);
+        colorBlob = await canvasToBlob($('color-canvas'));
+      } catch (_) { /* Blob 生成失败则只存缩略图 */ }
+      await storage.saveDraft({
+        name: '作品 ' + new Date().toLocaleString('zh-CN'),
+        thumb,
+        lineBlob,
+        colorBlob,
+        width: lineCanvas.width,
+        height: lineCanvas.height,
+      });
       refreshRecent();
     } catch (_) {}
     if (ok) {
@@ -328,7 +504,12 @@ function bind() {
   if (simp) simp.addEventListener('change', requestRender);
 
   // 编辑页
-  $('btn-editor-back').addEventListener('click', () => showScreen('process'));
+  $('btn-editor-back').addEventListener('click', () => {
+    const dirty = !!(state.editor && typeof state.editor.canUndo === 'function' && state.editor.canUndo());
+    if (dirty && !window.confirm('还有没保存的涂色，确定返回吗？')) return;
+    showScreen('process');
+    if (state.lineResult) drawPreview(state.lineResult);
+  });
   document.querySelectorAll('.tool[data-tool]').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.tool[data-tool]').forEach((b) => b.classList.remove('active'));
@@ -350,13 +531,115 @@ function bind() {
     if (state.editor) state.editor.setColor(e.target.value);
     document.querySelectorAll('.swatch').forEach((el) => el.classList.remove('active'));
   });
-  $('zoom-in').addEventListener('click', () => { state.zoom = Math.min(3, state.zoom + 0.5); applyZoom(); });
-  $('zoom-out').addEventListener('click', () => { state.zoom = Math.max(1, state.zoom - 0.5); applyZoom(); });
+  $('zoom-in').addEventListener('click', () => {
+    const r = $('canvas-wrap').getBoundingClientRect();
+    zoomAt(state.zoom + 0.5, r.left + r.width / 2, r.top + r.height / 2);
+  });
+  $('zoom-out').addEventListener('click', () => {
+    const r = $('canvas-wrap').getBoundingClientRect();
+    zoomAt(state.zoom - 0.5, r.left + r.width / 2, r.top + r.height / 2);
+  });
+
+  bindGestures();
 
   // 页面可见性：切后台暂停
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && state.editor) { /* 如需可暂停，当前无动画 */ }
   });
+}
+
+/* ---------- 手势：滚轮缩放 / 空格+左键或中键平移 / 双指捏合与拖拽 ---------- */
+function bindGestures() {
+  const stage = $('stage');
+  const canvas = $('color-canvas');
+  if (!stage || !canvas) return;
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+  // 滚轮：以鼠标位置为锚点缩放
+  stage.addEventListener('wheel', (e) => {
+    if (!state.editor) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    zoomAt(state.zoom * factor, e.clientX, e.clientY);
+  }, { passive: false });
+
+  // 桌面：空格 + 左键 / 鼠标中键 拖拽平移
+  let spaceDown = false;
+  let panning = false;
+  let panPointerId = null;
+  let panLast = null;
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space' || e.repeat) return;
+    const tag = document.activeElement && document.activeElement.tagName;
+    if (tag && /^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
+    spaceDown = true;
+    if (state.editor) e.preventDefault();
+  });
+  window.addEventListener('keyup', (e) => { if (e.code === 'Space') spaceDown = false; });
+  window.addEventListener('blur', () => { spaceDown = false; });
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!state.editor) return;
+    const isMiddle = e.button === 1;
+    const isSpaceLeft = e.button === 0 && spaceDown;
+    if (!isMiddle && !isSpaceLeft) return;
+    e.preventDefault();
+    if (e.cancelable) e.stopImmediatePropagation();
+    if (typeof state.editor.cancelStroke === 'function') state.editor.cancelStroke();
+    panning = true;
+    panPointerId = e.pointerId;
+    panLast = { x: e.clientX, y: e.clientY };
+    setGestureActive(true);
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+  }, { passive: false });
+  window.addEventListener('pointermove', (e) => {
+    if (!panning || e.pointerId !== panPointerId) return;
+    const dx = e.clientX - panLast.x;
+    const dy = e.clientY - panLast.y;
+    panLast = { x: e.clientX, y: e.clientY };
+    panBy(dx, dy);
+    if (e.cancelable) e.preventDefault();
+  }, { passive: false });
+  const endPan = (e) => {
+    if (panning && (!e || e.pointerId === panPointerId)) {
+      panning = false; panPointerId = null; panLast = null; setGestureActive(false);
+    }
+  };
+  window.addEventListener('pointerup', endPan);
+  window.addEventListener('pointercancel', endPan);
+
+  // 移动端：双指捏合缩放 + 双指拖拽平移；单指仍交给编辑器涂色
+  const touches = new Map();
+  let pinch = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch' || !state.editor) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size === 2) {
+      if (e.cancelable) { e.preventDefault(); e.stopImmediatePropagation(); }
+      if (typeof state.editor.cancelStroke === 'function') state.editor.cancelStroke();
+      const pts = [...touches.values()];
+      pinch = { startDist: Math.max(1, dist(pts[0], pts[1])), startZoom: state.zoom, lastMid: mid(pts[0], pts[1]) };
+      setGestureActive(true);
+    }
+  }, { passive: false });
+  window.addEventListener('pointermove', (e) => {
+    if (!touches.has(e.pointerId)) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (!pinch || touches.size < 2) return;
+    if (e.cancelable) e.preventDefault();
+    const pts = [...touches.values()].slice(0, 2);
+    const d = Math.max(1, dist(pts[0], pts[1]));
+    const m = mid(pts[0], pts[1]);
+    zoomAt(pinch.startZoom * (d / pinch.startDist), m.x, m.y);
+    panBy(m.x - pinch.lastMid.x, m.y - pinch.lastMid.y);
+    pinch.lastMid = m;
+  }, { passive: false });
+  const endTouch = (e) => {
+    touches.delete(e.pointerId);
+    if (touches.size < 2) { pinch = null; setGestureActive(false); }
+  };
+  window.addEventListener('pointerup', endTouch);
+  window.addEventListener('pointercancel', endTouch);
 }
 
 /* ---------- 启动 ---------- */

@@ -161,14 +161,19 @@ body {
   justify-content: center;
   overflow: auto;
   padding: 8px 12px;
+  touch-action: pan-x pan-y; /* 单指涂色交给 canvas，双指手势由 JS 接管 */
   background:
     radial-gradient(circle at 1px 1px, #e9ecf1 1px, transparent 0) 0 0 / 16px 16px,
     var(--c-soft);
 }
 .canvas-wrap { position: relative; line-height: 0; width: 100%; max-width: min(100%, 760px); transform-origin: center center; transition: transform .18s ease; }
 .canvas-wrap canvas { display: block; border-radius: 8px; box-shadow: var(--shadow); }
+.canvas-wrap.no-trans { transition: none; }
 #line-canvas { background: #fff; position: relative; width: 100%; height: auto; }
-#color-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+/* 涂层用 multiply 与下方黑线混合：涂到线条上时黑线仍然透出，不会被颜色糊掉 */
+#color-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; mix-blend-mode: multiply; }
+/* 放大后由 JS 平移，禁用浏览器自身滚动，避免和手势打架 */
+.stage.zoomed { overflow: hidden; }
 
 .toolbar { margin: 0 12px calc(12px + var(--safe-bottom)); padding: 12px; display: flex; flex-direction: column; gap: 12px; }
 .tools { display: flex; flex-wrap: wrap; gap: 8px; }

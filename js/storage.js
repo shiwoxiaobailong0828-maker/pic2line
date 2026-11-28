@@ -2,7 +2,7 @@
  * storage.js — Pic2Line 本地草稿存储（IndexedDB，零依赖）
  *
  * db: 'pic2line' / version 1 / store: 'drafts' / keyPath: 'id' / autoIncrement
- * 只存缩略图 dataURL 与元数据，不存原图。
+ * 存缩略图 dataURL、线稿/涂层 PNG Blob（用于断点续涂）与元数据，不存原始照片。
  * 所有导出方法都做 try/catch，失败时返回 false / [] / null，绝不把异常抛给调用方。
  */
 
@@ -22,6 +22,19 @@ function hasIndexedDB() {
   } catch (_e) {
     return false
   }
+}
+
+function isBlob(v) {
+  try {
+    return typeof Blob !== 'undefined' && v instanceof Blob
+  } catch (_e) {
+    return false
+  }
+}
+
+function toPositiveInt(v) {
+  const n = typeof v === 'number' && isFinite(v) ? Math.floor(v) : 0
+  return n > 0 ? n : 0
 }
 
 /** 打开数据库（成功 resolve db，失败 reject） */
@@ -111,8 +124,8 @@ export async function initStorage() {
 }
 
 /**
- * 保存一份草稿（只存缩略图 dataURL 与元数据）。
- * @param {{name?: string, thumb?: string}} draft
+ * 保存一份草稿。
+ * @param {{name?: string, thumb?: string, lineBlob?: Blob, colorBlob?: Blob, width?: number, height?: number}} draft
  * @returns {Promise<number|null>} 新记录 id；失败返回 null
  */
 export async function saveDraft(draft) {
@@ -121,9 +134,21 @@ export async function saveDraft(draft) {
     const source = draft && typeof draft === 'object' ? draft : {}
     const name = typeof source.name === 'string' && source.name.trim() ? source.name.trim() : '未命名作品'
     const thumb = typeof source.thumb === 'string' ? source.thumb : ''
+    const lineBlob = isBlob(source.lineBlob) ? source.lineBlob : null
+    const colorBlob = isBlob(source.colorBlob) ? source.colorBlob : null
     const now = Date.now()
 
-    const record = { name, thumb, createdAt: now, updatedAt: now }
+    const record = {
+      name,
+      thumb,
+      lineBlob,
+      colorBlob,
+      width: toPositiveInt(source.width),
+      height: toPositiveInt(source.height),
+      hasResume: !!(lineBlob && colorBlob),
+      createdAt: now,
+      updatedAt: now,
+    }
 
     return await new Promise((resolve, reject) => {
       let transaction
@@ -193,12 +218,51 @@ export async function listDrafts() {
         id: item.id,
         name: typeof item.name === 'string' ? item.name : '',
         thumb: typeof item.thumb === 'string' ? item.thumb : '',
+        hasResume: !!item.hasResume,
         createdAt: typeof item.createdAt === 'number' ? item.createdAt : 0,
         updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
       }))
       .sort((a, b) => b.updatedAt - a.updatedAt)
   } catch (_e) {
     return []
+  }
+}
+
+/**
+ * 读取单条草稿完整数据（含 lineBlob / colorBlob，用于断点续涂）。
+ * @param {number} id
+ * @returns {Promise<object|null>} 记录；失败/不存在返回 null
+ */
+export async function getDraft(id) {
+  try {
+    if (typeof id === 'undefined' || id === null) return null
+    const db = await openDatabase()
+
+    return await new Promise((resolve, reject) => {
+      let transaction
+      try {
+        transaction = db.transaction(STORE_NAME, 'readonly')
+      } catch (err) {
+        reject(err)
+        return
+      }
+
+      const store = transaction.objectStore(STORE_NAME)
+      let request
+      try {
+        request = store.get(id)
+      } catch (err) {
+        reject(err)
+        return
+      }
+
+      request.onsuccess = () => resolve(request.result || null)
+      request.onerror = () => reject(request.error || new Error('读取失败'))
+      transaction.onerror = () => reject(transaction.error || new Error('读取事务失败'))
+      transaction.onabort = () => reject(transaction.error || new Error('读取事务被中止'))
+    })
+  } catch (_e) {
+    return null
   }
 }
 
