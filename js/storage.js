@@ -179,6 +179,89 @@ export async function saveDraft(draft) {
 }
 
 /**
+ * 更新一条已有草稿（同一幅作品重复保存时用，避免刷屏）。
+ * @param {number} id 已有记录 id
+ * @param {object} draft 同 saveDraft 字段（未提供的字段保留原值）
+ * @returns {Promise<number|null>} 更新后的 id；记录不存在或失败返回 null
+ */
+export async function updateDraft(id, draft) {
+  try {
+    if (typeof id === 'undefined' || id === null) return null
+    const db = await openDatabase()
+    const source = draft && typeof draft === 'object' ? draft : {}
+
+    return await new Promise((resolve, reject) => {
+      let transaction
+      try {
+        transaction = db.transaction(STORE_NAME, 'readwrite')
+      } catch (err) {
+        reject(err)
+        return
+      }
+      const store = transaction.objectStore(STORE_NAME)
+      let getReq
+      try {
+        getReq = store.get(id)
+      } catch (err) {
+        reject(err)
+        return
+      }
+      getReq.onsuccess = () => {
+        const existing = getReq.result
+        if (!existing) { resolve(null); return }
+        const now = Date.now()
+        const lineBlob = isBlob(source.lineBlob) ? source.lineBlob : existing.lineBlob
+        const colorBlob = isBlob(source.colorBlob) ? source.colorBlob : existing.colorBlob
+        const record = {
+          id: existing.id,
+          name: typeof source.name === 'string' && source.name.trim() ? source.name.trim() : existing.name,
+          thumb: typeof source.thumb === 'string' ? source.thumb : existing.thumb,
+          lineBlob: lineBlob || null,
+          colorBlob: colorBlob || null,
+          width: toPositiveInt(source.width) || existing.width || 0,
+          height: toPositiveInt(source.height) || existing.height || 0,
+          hasResume: !!(lineBlob && colorBlob),
+          createdAt: existing.createdAt,
+          updatedAt: now,
+        }
+        let putReq
+        try {
+          putReq = store.put(record)
+        } catch (err) {
+          reject(err)
+          return
+        }
+        putReq.onsuccess = () => resolve(putReq.result)
+        putReq.onerror = () => reject(putReq.error || new Error('更新失败'))
+      }
+      getReq.onerror = () => reject(getReq.error || new Error('读取失败'))
+      transaction.onerror = () => reject(transaction.error || new Error('更新事务失败'))
+      transaction.onabort = () => reject(transaction.error || new Error('更新事务被中止'))
+    })
+  } catch (_e) {
+    return null
+  }
+}
+
+/**
+ * 只保留最近 max 条草稿（按 updatedAt 倒序），多余的删除。失败静默忽略。
+ * @param {number} [max=12]
+ * @returns {Promise<void>}
+ */
+export async function pruneDrafts(max = 12) {
+  try {
+    const limit = toPositiveInt(max) || 12
+    const items = await listDrafts()
+    if (items.length <= limit) return
+    for (let i = limit; i < items.length; i++) {
+      await deleteDraft(items[i].id)
+    }
+  } catch (_e) {
+    // 静默
+  }
+}
+
+/**
  * 列出全部草稿，按 updatedAt 倒序（最新的在前）。
  * @returns {Promise<Array<{id:number,name:string,thumb:string,createdAt:number,updatedAt:number}>>}
  */

@@ -69,9 +69,9 @@ export function bucketFillPixels(data, w, h, mask, seedX, seedY, target, toleran
 要求：
 - 双画布叠加；`colorCanvas` 透明，绘制只落在它上面；CSS 上 `#color-canvas { mix-blend-mode: multiply }` 让黑线透出。
 - **坐标映射**：不能直接用 `offsetX`；用 `colorCanvas.getBoundingClientRect()` 反算到 canvas 像素：`x=(clientX-rect.left)/rect.width*canvas.width`。这样即使 `#canvas-wrap` 被 CSS transform（translate+scale）缩放/平移也准。
-- 画笔：Pointer Events，`pointerdown` 起笔、`pointermove` 连点 `lineTo`、`pointerup` 收笔；`lineCap=round`；笔刷大小按 DPR 放大。
+- 画笔：Pointer Events，`pointerdown` 起笔、`pointermove` 连点 `lineTo`、`pointerup` 收笔；`lineCap=round`。**笔刷像素粗细按 `clientWidth` 换算 DPR**（`dpr = 涂层后备宽 / colorCanvas.clientWidth`），不能用 `getBoundingClientRect().width`——后者含 CSS transform scale，放大到 3× 时会让 `lineWidth` 缩成 1/3、笔触变细。
 - 橡皮：`globalCompositeOperation='destination-out'`，画完恢复 `source-over`。
-- 油漆桶：边界 = `lineMask`（lineCanvas 亮度<128 的像素）；透明连通区可填，**已涂区域可在颜色容差内直接换色**（visited 掩码防环）；填完边缘外扩 1px 盖住抗锯齿白边。
+- 油漆桶：边界 = `lineMask`（lineCanvas 亮度<128 的像素）；透明连通区可填，**已涂区域可在颜色容差内直接换色**（visited 掩码防环）；用**扫描线（Span Flood Fill）**按行整段填充，语义与逐像素 4 邻域版一致但大图更快；填完边缘外扩 1px 盖住抗锯齿白边。
 - `toExportCanvas`：先白底 → 画 colorCanvas → `globalCompositeOperation='multiply'` 叠 lineCanvas → 恢复 `source-over`，保证导出与所见一致、黑线不被覆盖。
 - 撤销/重做：每笔（或每次填色/清空）结束推入 `ImageData` 快照（`ctx.getImageData`），撤销/重做时 `putImageData`；编辑器栈深 10。
 - 必须在每步操作后调用 `onStateChange` 通知按钮可用态。
@@ -85,14 +85,17 @@ export function bucketFillPixels(data, w, h, mask, seedX, seedY, target, toleran
 ```js
 // storage.js  IndexedDB：db 'pic2line' v1 / store 'drafts' keyPath 'id' autoIncrement
 export async function initStorage() -> boolean        // 打开 db；失败返回 false（隐私模式/不支持）
-export async function saveDraft({ name, thumb, lineBlob, colorBlob, width, height }) -> id
+export async function saveDraft({ name, thumb, lineBlob, colorBlob, width, height }) -> id  // 新增
+export async function updateDraft(id, draft) -> id|null   // 更新已有草稿（同稿重复保存用）；不存在返回 null
 export async function listDrafts() -> Array<{id,name,thumb,hasResume,createdAt,updatedAt}>  // 按 updatedAt 倒序
 export async function getDraft(id) -> object|null     // 含 lineBlob/colorBlob，用于断点续涂
 export async function deleteDraft(id) -> void
 export async function clearDrafts() -> void
+export async function pruneDrafts(max=12) -> void     // 只保留最近 max 条，多余的删除
 ```
 - 所有方法**必须** try/catch，失败时不抛出到调用方（返回 false/[]/null），避免阻断主流程。
 - 存缩略图 dataURL + 线稿/涂层 PNG Blob（本地断点续涂用），不存原始照片。
+- 同一作品多次保存：主控用 `state.currentDraftId` 记住记录 id，再保存走 `updateDraft(id, …)` 更新同一条；保存后 `pruneDrafts(12)` 清理超量旧记录。切换新图 /「以此图重绘」时清空 `currentDraftId`。
 
 ```js
 // export.js

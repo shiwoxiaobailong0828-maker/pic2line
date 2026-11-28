@@ -44,6 +44,7 @@ body {
 .topbar .spacer { flex: 1; }
 .editor-top { justify-content: space-between; }
 .zoom { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--c-sub); }
+#zoom-val { cursor: pointer; user-select: none; font-variant-numeric: tabular-nums; }
 
 /* ============ Buttons ============ */
 .btn {

@@ -101,12 +101,11 @@ export function bucketFillPixels(data, w, h, mask, seedX, seedY, target, toleran
       Math.abs(data[p + 2] - sb) <= T
   }
 
-  const stack = [seedI]
-  visited[seedI] = 1
+  // 扫描线（Span Flood Fill）：一次吃掉整行连续可填段，再向上下行撒种子。
+  // 比逐像素 4 邻域压栈快得多（大图尤明显），语义与逐像素版完全一致：
+  // 透明区填充 / 已涂区容差换色 / 同色跳过返回 0 / mask 不可越界。
   let count = 0
-  while (stack.length > 0) {
-    const i = stack.pop()
-    if (!match(i)) continue
+  const fillPixel = (i) => {
     const p = i * 4
     data[p] = tr
     data[p + 1] = tg
@@ -114,17 +113,35 @@ export function bucketFillPixels(data, w, h, mask, seedX, seedY, target, toleran
     data[p + 3] = 255
     filled[i] = 1
     count += 1
-    const y = (i / w) | 0
-    const x = i - y * w
-    if (x > 0) pushNeighbor(i - 1)
-    if (x < w - 1) pushNeighbor(i + 1)
-    if (y > 0) pushNeighbor(i - w)
-    if (y < h - 1) pushNeighbor(i + w)
   }
-  function pushNeighbor(n) {
-    if (visited[n] || mask[n] !== 0 || !match(n)) return
-    visited[n] = 1
-    stack.push(n)
+  const stack = [seedI]
+  while (stack.length > 0) {
+    const start = stack.pop()
+    if (visited[start] || !match(start)) continue
+    const y = (start / w) | 0
+    const row = y * w
+    let xl = start - row
+    let xr = xl
+    // 向左右扩展当前连续段（遇到已访问/不可填/颜色不符即停）
+    while (xl > 0 && !visited[row + xl - 1] && match(row + xl - 1)) xl -= 1
+    while (xr < w - 1 && !visited[row + xr + 1] && match(row + xr + 1)) xr += 1
+    for (let x = xl; x <= xr; x++) {
+      const i = row + x
+      if (visited[i]) continue
+      visited[i] = 1
+      fillPixel(i)
+    }
+    // 扫描上/下一行同区间，把可填像素作为新种子
+    const scanRow = (yy) => {
+      if (yy < 0 || yy >= h) return
+      const r2 = yy * w
+      for (let x = xl; x <= xr; x++) {
+        const i = r2 + x
+        if (!visited[i] && match(i)) stack.push(i)
+      }
+    }
+    scanRow(y - 1)
+    scanRow(y + 1)
   }
   if (count === 0) return 0
 
@@ -472,11 +489,13 @@ export class PaintEditor {
     ctx.save()
     ctx.globalCompositeOperation = this._tool === 'eraser' ? 'destination-out' : 'source-over'
     ctx.strokeStyle = this._color
-    // 动态取当前显示宽度换算画笔像素宽度，避免旋转/改窗口后 _dpr 失效导致笔触变粗变细
+    // 用 clientWidth（不受 CSS transform 影响）换算画笔像素宽度：
+    // 放大到 3× 时 getBoundingClientRect().width 会变成 1/3，导致笔触视觉变细；
+    // clientWidth 始终是布局宽度，缩放多少倍笔触在底图上的像素粗细都一样。
     let dpr = this._dpr
     try {
-      const rect = this._colorCanvas.getBoundingClientRect()
-      if (rect && rect.width > 0) dpr = this._w / rect.width
+      const cw = this._colorCanvas.clientWidth
+      if (cw > 0) dpr = this._w / cw
     } catch (err) { /* 忽略，沿用 setSource 时的 dpr */ }
     ctx.lineWidth = Math.max(1, this._size * dpr)
     ctx.lineJoin = 'round'

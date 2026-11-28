@@ -33,6 +33,7 @@ const state = {
   zoom: 1,
   panX: 0,
   panY: 0,
+  currentDraftId: null, // 当前作品对应的草稿记录 id：多次保存同稿更新，不重复新增
 };
 // 调试/自动化测试用只读句柄（不参与业务逻辑）
 try { window.__pic2line = state; window.__pic2line.PaintEditor = PaintEditor; } catch (_) {}
@@ -92,6 +93,7 @@ function onImageReady(img) {
   if (px > 40000000) toast('这张图有点大，处理会稍慢哦～');
   state.sourceImage = img;
   state.zoom = 1;
+  state.currentDraftId = null; // 换新图（含「以此图重绘」）：下一张作品另存新记录
   showScreen('process');
   requestRender();
 }
@@ -173,8 +175,9 @@ function startColoring() {
   const color = $('color-canvas');
   state.editor = new PaintEditor({ lineCanvas: line, colorCanvas: color, container: $('canvas-wrap') });
   state.editor.setSource(line);
-  state.editor.setTool('brush');
-  state.editor.setColor('#0866ff');
+  // 进入编辑页统一同步：工具栏高亮 + 当前颜色 + 编辑器内部工具，避免按钮高亮与实际不一致
+  syncToolUI('brush');
+  selectColor(activeColor);
   state.editor.setSize(parseInt($('brush-size').value, 10));
   state.editor.onStateChange((s) => {
     $('btn-undo').disabled = !s.canUndo;
@@ -200,7 +203,7 @@ function applyZoom() {
   clampPan();
   wrap.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
   if (stage) stage.classList.toggle('zoomed', state.zoom > 1.0001);
-  $('zoom-val').textContent = `${state.zoom}×`;
+  $('zoom-val').textContent = `${Number(state.zoom.toFixed(1))}×`;
 }
 function clampPan() {
   const wrap = $('canvas-wrap');
@@ -335,8 +338,10 @@ async function resumeDraft(id) {
     state.editor = new PaintEditor({ lineCanvas: line, colorCanvas: color, container: $('canvas-wrap') });
     state.editor.setSource(line);
     state.editor.restoreColor(colorImg);
-    state.editor.setTool('brush');
-    state.editor.setColor(activeColor);
+    // 记下草稿 id：之后点保存直接更新这一条，不再新增
+    state.currentDraftId = (typeof rec.id !== 'undefined' && rec.id !== null) ? rec.id : null;
+    syncToolUI('brush');
+    selectColor(activeColor);
     state.editor.setSize(parseInt($('brush-size').value, 10));
     state.editor.onStateChange((s) => {
       $('btn-undo').disabled = !s.canUndo;
@@ -377,14 +382,24 @@ async function saveWork() {
         lineBlob = await canvasToBlob(lineCanvas);
         colorBlob = await canvasToBlob($('color-canvas'));
       } catch (_) { /* Blob 生成失败则只存缩略图 */ }
-      await storage.saveDraft({
+      const payload = {
         name: '作品 ' + new Date().toLocaleString('zh-CN'),
         thumb,
         lineBlob,
         colorBlob,
         width: lineCanvas.width,
         height: lineCanvas.height,
-      });
+      };
+      // 同一幅作品多次保存 → 更新同一条草稿；否则新建
+      let savedId = null;
+      if (state.currentDraftId !== null && state.currentDraftId !== undefined) {
+        savedId = await storage.updateDraft(state.currentDraftId, payload);
+      }
+      if (savedId === null || savedId === undefined) {
+        savedId = await storage.saveDraft(payload);
+      }
+      if (savedId !== null && savedId !== undefined) state.currentDraftId = savedId;
+      await storage.pruneDrafts(12); // 只保留最近 12 条，防止 IndexedDB 无限膨胀
       refreshRecent();
     } catch (_) {}
     if (ok) {
@@ -463,6 +478,14 @@ function selectColor(hex) {
     el.classList.toggle('active', el.dataset.color === hex);
   });
 }
+/** 同步工具栏高亮与编辑器工具状态：进入编辑页/切工具都走这里，保证所见即所用 */
+function syncToolUI(tool) {
+  const t = tool === 'bucket' || tool === 'eraser' ? tool : 'brush';
+  document.querySelectorAll('.tool[data-tool]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tool === t);
+  });
+  if (state.editor) state.editor.setTool(t);
+}
 
 /* ---------- 事件绑定 ---------- */
 function bind() {
@@ -507,14 +530,20 @@ function bind() {
   $('btn-editor-back').addEventListener('click', () => {
     const dirty = !!(state.editor && typeof state.editor.canUndo === 'function' && state.editor.canUndo());
     if (dirty && !window.confirm('还有没保存的涂色，确定返回吗？')) return;
+    // 断点续涂进入的作品没有原图（sourceImage=null），回到处理页调参只会「假死」，
+    // 这种情况直接回首页并刷新最近作品。
+    if (!state.sourceImage) {
+      showScreen('home');
+      refreshRecent();
+      return;
+    }
     showScreen('process');
     if (state.lineResult) drawPreview(state.lineResult);
   });
   document.querySelectorAll('.tool[data-tool]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.tool[data-tool]').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      if (state.editor) state.editor.setTool(btn.dataset.tool);
+      syncToolUI(btn.dataset.tool);
+      btn.blur();
     });
   });
   $('btn-undo').addEventListener('click', () => { if (state.editor) state.editor.undo(); });
@@ -539,6 +568,12 @@ function bind() {
     const r = $('canvas-wrap').getBoundingClientRect();
     zoomAt(state.zoom - 0.5, r.left + r.width / 2, r.top + r.height / 2);
   });
+  // 点击缩放值一键复位到 1×
+  $('zoom-val').addEventListener('click', () => resetView());
+  // 工具栏/缩放按钮点完即失焦：避免之后按空格平移时误触发按钮
+  document.querySelectorAll('.toolbar .btn, .zoom .btn').forEach((b) => {
+    b.addEventListener('click', () => { try { b.blur(); } catch (_) {} });
+  });
 
   bindGestures();
 
@@ -551,8 +586,7 @@ function bind() {
 /* ---------- 手势：滚轮缩放 / 空格+左键或中键平移 / 双指捏合与拖拽 ---------- */
 function bindGestures() {
   const stage = $('stage');
-  const canvas = $('color-canvas');
-  if (!stage || !canvas) return;
+  if (!stage) return;
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
@@ -574,24 +608,25 @@ function bindGestures() {
     const tag = document.activeElement && document.activeElement.tagName;
     if (tag && /^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
     spaceDown = true;
-    if (state.editor) e.preventDefault();
+    if (state.editor) e.preventDefault(); // 编辑页里空格只用于平移，不触发聚焦按钮
   });
   window.addEventListener('keyup', (e) => { if (e.code === 'Space') spaceDown = false; });
   window.addEventListener('blur', () => { spaceDown = false; });
-  canvas.addEventListener('pointerdown', (e) => {
+
+  // 平移监听挂在 stage 的捕获阶段：从画布边缘/空白处都能拖，且先于画布拦截，不会误画
+  stage.addEventListener('pointerdown', (e) => {
     if (!state.editor) return;
     const isMiddle = e.button === 1;
     const isSpaceLeft = e.button === 0 && spaceDown;
     if (!isMiddle && !isSpaceLeft) return;
-    e.preventDefault();
-    if (e.cancelable) e.stopImmediatePropagation();
+    if (e.cancelable) { e.preventDefault(); e.stopPropagation(); }
     if (typeof state.editor.cancelStroke === 'function') state.editor.cancelStroke();
     panning = true;
     panPointerId = e.pointerId;
     panLast = { x: e.clientX, y: e.clientY };
     setGestureActive(true);
-    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
-  }, { passive: false });
+    try { stage.setPointerCapture(e.pointerId); } catch (_) {}
+  }, { capture: true, passive: false });
   window.addEventListener('pointermove', (e) => {
     if (!panning || e.pointerId !== panPointerId) return;
     const dx = e.clientX - panLast.x;
@@ -611,20 +646,30 @@ function bindGestures() {
   // 移动端：双指捏合缩放 + 双指拖拽平移；单指仍交给编辑器涂色
   const touches = new Map();
   let pinch = null;
-  canvas.addEventListener('pointerdown', (e) => {
+  let paintLocked = false; // 本次手势周期内出现过双指 → 直到全部抬起前禁止继续涂色
+  stage.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'touch' || !state.editor) return;
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (touches.size === 2) {
-      if (e.cancelable) { e.preventDefault(); e.stopImmediatePropagation(); }
+    if (touches.size >= 2) {
+      if (e.cancelable) { e.preventDefault(); e.stopPropagation(); }
       if (typeof state.editor.cancelStroke === 'function') state.editor.cancelStroke();
+      paintLocked = true;
       const pts = [...touches.values()];
       pinch = { startDist: Math.max(1, dist(pts[0], pts[1])), startZoom: state.zoom, lastMid: mid(pts[0], pts[1]) };
       setGestureActive(true);
+    } else if (paintLocked) {
+      // 上一根手指抬起后剩下的这根、或新落下的单指，在全部抬起前都不允许涂色
+      if (e.cancelable) { e.preventDefault(); e.stopPropagation(); }
     }
-  }, { passive: false });
+  }, { capture: true, passive: false });
   window.addEventListener('pointermove', (e) => {
     if (!touches.has(e.pointerId)) return;
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (paintLocked) {
+      // 手势锁定期：阻止编辑器继续把移动画成线
+      if (e.cancelable) e.preventDefault();
+      try { e.stopImmediatePropagation(); } catch (_) {}
+    }
     if (!pinch || touches.size < 2) return;
     if (e.cancelable) e.preventDefault();
     const pts = [...touches.values()].slice(0, 2);
@@ -635,8 +680,10 @@ function bindGestures() {
     pinch.lastMid = m;
   }, { passive: false });
   const endTouch = (e) => {
+    if (e.pointerType !== 'touch') return;
     touches.delete(e.pointerId);
     if (touches.size < 2) { pinch = null; setGestureActive(false); }
+    if (touches.size === 0) paintLocked = false;
   };
   window.addEventListener('pointerup', endTouch);
   window.addEventListener('pointercancel', endTouch);

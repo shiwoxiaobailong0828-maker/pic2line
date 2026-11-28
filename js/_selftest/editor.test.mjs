@@ -141,6 +141,19 @@ console.log('== 边缘外扩 1px ==')
   check('线右侧透明保持原样', getPx(data, w, 2, 0)[3] === 0)
 }
 
+console.log('== 扫描线大片填充 ==')
+{
+  const w = 300, h = 200
+  const data = makeData(w, h)
+  const mask = new Uint8Array(w * h)
+  for (let y = 0; y < h; y++) mask[y * w + 150] = 1 // 中间一竖线分隔
+  const n = bucketFillPixels(data, w, h, mask, 10, 10, [7, 8, 9])
+  check('扫描线整片填左半（150×200=30000）', n === 30000, 'n=' + n)
+  check('竖线右侧保持透明', getPx(data, w, 200, 100)[3] === 0)
+  check('竖线本身未被填', getPx(data, w, 150, 100)[3] === 0)
+  check('左半内部已上色', getPx(data, w, 149, 199).join() === '7,8,9,255')
+}
+
 console.log('')
 if (failures.length === 0) {
   console.log(`共 ${passed} 项断言全部通过`)
