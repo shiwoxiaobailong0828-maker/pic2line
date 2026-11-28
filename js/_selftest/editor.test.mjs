@@ -30,7 +30,7 @@ async function loadEditor() {
 }
 
 const mod = await loadEditor()
-const { bucketFillPixels } = mod
+const { bucketFillPixels, dilateMask } = mod
 
 let passed = 0
 const failures = []
@@ -152,6 +152,26 @@ console.log('== 扫描线大片填充 ==')
   check('竖线右侧保持透明', getPx(data, w, 200, 100)[3] === 0)
   check('竖线本身未被填', getPx(data, w, 150, 100)[3] === 0)
   check('左半内部已上色', getPx(data, w, 149, 199).join() === '7,8,9,255')
+}
+
+console.log('== 防漏色 dilateMask 1px 膨胀 ==')
+{
+  check('dilateMask 为函数', typeof dilateMask === 'function')
+  const w = 5, h = 5
+  const mask = new Uint8Array(w * h)
+  mask[2 * w + 2] = 1 // 正中一个障碍点
+  const out = dilateMask(mask, w, h)
+  const on = Array.from(out).filter((v) => v === 1).length
+  check('单点膨胀成十字 5 像素', on === 5, 'on=' + on)
+  check('原中心仍为障碍', out[2 * w + 2] === 1)
+  check('上下左右都被填为障碍', out[1 * w + 2] === 1 && out[3 * w + 2] === 1 && out[2 * w + 1] === 1 && out[2 * w + 3] === 1)
+  check('对角线不受影响', out[1 * w + 1] === 0)
+  check('入参未被修改', mask[1 * w + 2] === 0)
+  const edge = new Uint8Array(w * h)
+  edge[0] = 1 // 左上角
+  const out2 = dilateMask(edge, w, h)
+  check('边界点膨胀不越界且计数为 3', Array.from(out2).filter((v) => v === 1).length === 3)
+  check('非法尺寸返回空数组', dilateMask(mask, 0, 0).length === 0)
 }
 
 console.log('')

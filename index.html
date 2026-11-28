@@ -66,8 +66,18 @@
         <label class="segopt"><input type="radio" name="mode" value="sketch"> 素描</label>
       </div>
       <label class="row-check"><input type="checkbox" id="simplify"> <span>照片简化（抹平树叶、草地等细碎纹理，实景照片更好涂）</span></label>
+      <div class="row presets">
+        <span class="lbl">场景预设</span>
+        <div class="preset-btns">
+          <button type="button" class="btn btn-small preset" data-preset="sharp">清晰线稿</button>
+          <button type="button" class="btn btn-small preset" data-preset="landscape">风景简化</button>
+          <button type="button" class="btn btn-small preset" data-preset="sketch">细腻素描</button>
+        </div>
+      </div>
       <div class="actions">
         <button id="btn-change" class="btn btn-ghost">换一张</button>
+        <button id="btn-compare" class="btn btn-ghost" type="button" hidden>按住对比原图</button>
+        <button id="btn-download-line" class="btn btn-ghost" type="button">下载线稿</button>
         <button id="btn-start-color" class="btn btn-primary">开始涂色 →</button>
       </div>
     </div>
@@ -80,7 +90,7 @@
       <div class="title">涂色</div>
       <div class="zoom">
         <button id="zoom-out" class="btn btn-icon" aria-label="缩小">−</button>
-        <span id="zoom-val" title="点击重置为 1×">1×</span>
+        <button type="button" id="zoom-val" class="zoom-reset" title="点击重置为 1×" aria-label="重置缩放为 1 倍">1×</button>
         <button id="zoom-in" class="btn btn-icon" aria-label="放大">＋</button>
       </div>
     </header>
@@ -90,6 +100,7 @@
         <canvas id="line-canvas"></canvas>
         <canvas id="color-canvas"></canvas>
       </div>
+      <div id="size-hint" class="size-hint" aria-hidden="true"></div>
     </div>
 
     <div class="toolbar card">
@@ -97,15 +108,19 @@
         <button class="btn tool active" data-tool="brush">画笔</button>
         <button class="btn tool" data-tool="bucket">油漆桶</button>
         <button class="btn tool" data-tool="eraser">橡皮</button>
+        <button class="btn tool" data-tool="eyedropper">吸管</button>
+        <button id="btn-gap" class="btn tool" type="button" aria-pressed="false">防漏色</button>
         <button id="btn-undo" class="btn tool" disabled>撤销</button>
         <button id="btn-redo" class="btn tool" disabled>重做</button>
         <button id="btn-clear" class="btn tool">清空</button>
       </div>
       <div class="swatches" id="swatches"></div>
+      <div class="recent-colors" id="recent-colors" aria-label="最近用色"></div>
       <div class="row bottom-row">
         <label class="row-inline">
           <span class="lbl">笔刷</span>
           <input id="brush-size" type="range" min="2" max="40" value="8">
+          <output id="brush-size-val">8px</output>
         </label>
         <input id="custom-color" type="color" value="#0866ff" aria-label="自定义颜色">
         <button id="btn-save" class="btn btn-primary">保存作品 ⤓</button>

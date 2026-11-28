@@ -25,6 +25,25 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
 }
 
+/* ---------- 本地设置（localStorage，全部带作品前缀 + try/catch） ---------- */
+const LS_PREFIX = 'pic2line:';
+function lsGet(key, fallback) {
+  try {
+    const v = localStorage.getItem(LS_PREFIX + key);
+    return v === null ? fallback : v;
+  } catch (_) { return fallback; }
+}
+function lsSet(key, value) {
+  try { localStorage.setItem(LS_PREFIX + key, value); return true; } catch (_) { return false; }
+}
+
+/* 本地时间戳文件名：pic2line-YYYYMMDD-HHmmss.png（避免同名覆盖） */
+function timestampName(prefix) {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${prefix || 'pic2line'}-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.png`;
+}
+
 /* ---------- 状态 ---------- */
 const state = {
   sourceImage: null,     // HTMLImageElement
@@ -34,9 +53,9 @@ const state = {
   panX: 0,
   panY: 0,
   currentDraftId: null, // 当前作品对应的草稿记录 id：多次保存同稿更新，不重复新增
+  paintTool: 'brush',   // 上一个涂色工具（画笔/油漆桶/橡皮），吸管取色后自动切回
+  gapClose: false,      // 油漆桶防漏色开关状态
 };
-// 调试/自动化测试用只读句柄（不参与业务逻辑）
-try { window.__pic2line = state; window.__pic2line.PaintEditor = PaintEditor; } catch (_) {}
 function syncBackGuard() {
   const b = $('btn-editor-back');
   if (!b) return;
@@ -95,6 +114,8 @@ function onImageReady(img) {
   state.zoom = 1;
   state.currentDraftId = null; // 换新图（含「以此图重绘」）：下一张作品另存新记录
   showScreen('process');
+  const cmp = $('btn-compare');
+  if (cmp) cmp.hidden = false;
   requestRender();
 }
 
@@ -141,54 +162,148 @@ function drawPreview(res) {
   ctx.drawImage(res.canvas, 0, 0);
 }
 
-/* ---------- 进入涂色 ---------- */
-function startColoring() {
-  // 取消防抖窗口内的低清预览任务
-  if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
-  if (!state.sourceImage && !state.lineResult) { toast('还没有线稿哦'); return; }
-  // 进编辑器前用 1600 重渲染一次高清线稿（滑杆预览用的是 720）
+/* ---------- 场景预设 ---------- */
+const PRESETS = {
+  sharp: { threshold: 62, radius: 1.1, mode: 'line', simplify: false },
+  landscape: { threshold: 55, radius: 1.8, mode: 'line', simplify: true },
+  sketch: { threshold: 78, radius: 1.4, mode: 'sketch', simplify: false },
+};
+function applyPreset(name) {
+  const p = PRESETS[name];
+  if (!p) return;
+  $('threshold').value = String(p.threshold);
+  $('threshold-val').textContent = String(p.threshold);
+  $('radius').value = String(p.radius);
+  $('radius-val').textContent = String(p.radius);
+  const radio = document.querySelector(`input[name=mode][value="${p.mode}"]`);
+  if (radio) radio.checked = true;
+  const simp = $('simplify');
+  if (simp) simp.checked = !!p.simplify;
+  document.querySelectorAll('.preset').forEach((b) => {
+    b.classList.toggle('active', b.dataset.preset === name);
+  });
+  requestRender();
+}
+function clearPresetActive() {
+  document.querySelectorAll('.preset').forEach((b) => b.classList.remove('active'));
+}
+
+/* ---------- 按住对比原图 ---------- */
+function showOriginalPreview() {
+  const pv = $('preview-canvas');
+  const res = state.lineResult;
+  if (!pv || !state.sourceImage || !res) return;
+  const w = res.width;
+  const h = res.height;
+  if (!(w > 0) || !(h > 0)) return;
+  if (pv.width !== w) pv.width = w;
+  if (pv.height !== h) pv.height = h;
+  const ctx = pv.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, w, h);
+  try { ctx.drawImage(state.sourceImage, 0, 0, w, h); } catch (_) {}
+}
+function restorePreview() {
+  if (state.lineResult) drawPreview(state.lineResult);
+}
+
+/* ---------- 下载线稿 ---------- */
+async function downloadLineArt() {
+  let canvas = null;
   if (state.sourceImage) {
     try {
-      state.lineResult = renderLineArt(state.sourceImage, currentParams(EDIT_MAX_EDGE));
-      drawPreview(state.lineResult);
+      const res = renderLineArt(state.sourceImage, currentParams(EDIT_MAX_EDGE));
+      state.lineResult = res;
+      drawPreview(res);
+      canvas = res.canvas;
     } catch (err) {
       console.error(err);
       toast('生成线稿失败，调一下参数试试～');
       return;
     }
+  } else if (state.lineResult) {
+    canvas = state.lineResult.canvas;
   }
-  if (!state.lineResult) { toast('还没有线稿哦'); return; }
-  // 把线稿复制到 line-canvas
-  const line = $('line-canvas');
-  const src = state.lineResult.canvas;
-  line.width = src.width;
-  line.height = src.height;
-  const lc = line.getContext('2d');
-  lc.clearRect(0, 0, line.width, line.height);
-  lc.drawImage(src, 0, 0);
+  if (!canvas) { toast('还没有线稿哦'); return; }
+  const ok = await exportCanvas(canvas, timestampName());
+  if (!ok) {
+    showSaveFallback(canvas);
+    toast('已生成线稿，长按图片即可保存～');
+  } else {
+    toast('线稿已下载～');
+  }
+}
 
-  // 必须先显示编辑屏，line-canvas 才有有效 clientWidth（否则涂层尺寸/内联样式会按原始像素撑爆）
-  showScreen('editor');
+/* ---------- 进入涂色 ---------- */
+async function startColoring() {
+  const btn = $('btn-start-color');
+  if (btn && btn.disabled) return; // 防连点
+  // 取消防抖窗口内的低清预览任务
+  if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+  if (!state.sourceImage && !state.lineResult) { toast('还没有线稿哦'); return; }
+  // 先把按钮改成「生成中…」并让出一帧，UI 真正重绘后再做同步高清渲染（避免按钮像卡死）
+  if (btn) {
+    btn.dataset.label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '生成中…';
+  }
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  try {
+    // 进编辑器前用 1600 重渲染一次高清线稿（滑杆预览用的是 720）
+    if (state.sourceImage) {
+      try {
+        state.lineResult = renderLineArt(state.sourceImage, currentParams(EDIT_MAX_EDGE));
+        drawPreview(state.lineResult);
+      } catch (err) {
+        console.error(err);
+        toast('生成线稿失败，调一下参数试试～');
+        return;
+      }
+    }
+    if (!state.lineResult) { toast('还没有线稿哦'); return; }
+    // 把线稿复制到 line-canvas
+    const line = $('line-canvas');
+    const src = state.lineResult.canvas;
+    line.width = src.width;
+    line.height = src.height;
+    const lc = line.getContext('2d');
+    lc.clearRect(0, 0, line.width, line.height);
+    lc.drawImage(src, 0, 0);
 
-  // 重建编辑器
-  if (state.editor) { try { state.editor.destroy(); } catch (_) {} }
-  const color = $('color-canvas');
-  state.editor = new PaintEditor({ lineCanvas: line, colorCanvas: color, container: $('canvas-wrap') });
-  state.editor.setSource(line);
-  // 进入编辑页统一同步：工具栏高亮 + 当前颜色 + 编辑器内部工具，避免按钮高亮与实际不一致
-  syncToolUI('brush');
-  selectColor(activeColor);
-  state.editor.setSize(parseInt($('brush-size').value, 10));
-  state.editor.onStateChange((s) => {
-    $('btn-undo').disabled = !s.canUndo;
-    $('btn-redo').disabled = !s.canRedo;
-    syncBackGuard();
-  });
+    // 必须先显示编辑屏，line-canvas 才有有效 clientWidth（否则涂层尺寸/内联样式会按原始像素撑爆）
+    showScreen('editor');
 
-  state.zoom = 1;
-  state.panX = 0;
-  state.panY = 0;
-  applyZoom();
+    // 重建编辑器
+    if (state.editor) { try { state.editor.destroy(); } catch (_) {} }
+    const color = $('color-canvas');
+    state.editor = new PaintEditor({ lineCanvas: line, colorCanvas: color, container: $('canvas-wrap') });
+    state.editor.setSource(line);
+    state.editor.onPick(handlePickColor);
+    state.editor.setGapClose(!!state.gapClose);
+    syncGapButton();
+    // 进入编辑页统一同步：工具栏高亮 + 当前颜色 + 编辑器内部工具，避免按钮高亮与实际不一致
+    syncToolUI(state.paintTool || 'brush');
+    selectColor(activeColor);
+    state.editor.setSize(parseInt($('brush-size').value, 10));
+    state.editor.onStateChange((s) => {
+      $('btn-undo').disabled = !s.canUndo;
+      $('btn-redo').disabled = !s.canRedo;
+      syncBackGuard();
+    });
+
+    state.zoom = 1;
+    state.panX = 0;
+    state.panY = 0;
+    applyZoom();
+    maybeShowEditorHint();
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = btn.dataset.label || '开始涂色 →';
+      delete btn.dataset.label;
+    }
+  }
 }
 
 /* ---------- 缩放 / 平移 ---------- */
@@ -338,9 +453,12 @@ async function resumeDraft(id) {
     state.editor = new PaintEditor({ lineCanvas: line, colorCanvas: color, container: $('canvas-wrap') });
     state.editor.setSource(line);
     state.editor.restoreColor(colorImg);
+    state.editor.onPick(handlePickColor);
+    state.editor.setGapClose(!!state.gapClose);
+    syncGapButton();
     // 记下草稿 id：之后点保存直接更新这一条，不再新增
     state.currentDraftId = (typeof rec.id !== 'undefined' && rec.id !== null) ? rec.id : null;
-    syncToolUI('brush');
+    syncToolUI(state.paintTool || 'brush');
     selectColor(activeColor);
     state.editor.setSize(parseInt($('brush-size').value, 10));
     state.editor.onStateChange((s) => {
@@ -358,7 +476,10 @@ async function resumeDraft(id) {
 
     state.zoom = 1; state.panX = 0; state.panY = 0;
     applyZoom();
+    const cmp = $('btn-compare');
+    if (cmp) cmp.hidden = true; // 断点续涂没有原图，不能对比
     toast('已恢复上次的涂色，接着画吧～');
+    maybeShowEditorHint();
   } catch (err) {
     console.error(err);
     toast('恢复失败，改按缩略图重绘～');
@@ -371,7 +492,7 @@ async function saveWork() {
   if (!state.editor) return;
   try {
     const merged = state.editor.toExportCanvas();
-    const ok = await exportCanvas(merged, '涂色魔法书.png');
+    const ok = await exportCanvas(merged, timestampName());
     // 存草稿：缩略图 + 线稿/涂层 PNG Blob（支持首页断点续涂）
     try {
       const thumb = thumbFromCanvas(merged, 512);
@@ -452,10 +573,51 @@ function thumbFromCanvas(canvas, maxEdge) {
   return canvasToDataURL(c, 'image/png', 0.9);
 }
 
-/* ---------- 色板 ---------- */
+/* ---------- 色板 / 最近用色 ---------- */
 const PALETTE = ['#0b0b0f', '#ffffff', '#0866ff', '#e5484d', '#f2a93b', '#f5d90a',
   '#30a46c', '#12a594', '#8e4ec6', '#e93d82', '#a18072', '#8d8d8d'];
 let activeColor = '#0866ff';
+const RECENT_KEY = 'recent_colors';
+let recentColors = [];
+function loadRecentColors() {
+  let arr = [];
+  try {
+    const raw = lsGet(RECENT_KEY, '[]');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) arr = parsed;
+  } catch (_) { arr = []; }
+  recentColors = arr
+    .filter((h) => typeof h === 'string' && /^#[0-9a-f]{6}$/i.test(h))
+    .map((h) => h.toLowerCase())
+    .slice(0, 5);
+}
+function saveRecentColors() {
+  lsSet(RECENT_KEY, JSON.stringify(recentColors.slice(0, 5)));
+}
+function renderRecentColors() {
+  const box = $('recent-colors');
+  if (!box) return;
+  box.innerHTML = '';
+  recentColors.forEach((hex) => {
+    const b = document.createElement('button');
+    b.className = 'swatch' + (hex === activeColor ? ' active' : '');
+    b.type = 'button';
+    b.style.background = hex;
+    b.dataset.color = hex;
+    b.setAttribute('aria-label', '最近用色 ' + hex);
+    b.addEventListener('click', () => selectColor(hex));
+    box.appendChild(b);
+  });
+}
+function rememberColor(hex) {
+  if (typeof hex !== 'string') return;
+  const c = hex.toLowerCase();
+  if (!/^#[0-9a-f]{6}$/.test(c)) return;
+  if (PALETTE.includes(c)) return; // 预设色不进「最近用色」
+  recentColors = [c, ...recentColors.filter((x) => x !== c)].slice(0, 5);
+  saveRecentColors();
+  renderRecentColors();
+}
 function buildSwatches() {
   const box = $('swatches');
   box.innerHTML = '';
@@ -471,20 +633,61 @@ function buildSwatches() {
   });
 }
 function selectColor(hex) {
-  activeColor = hex;
-  if (state.editor) state.editor.setColor(hex);
-  $('custom-color').value = /^#[0-9a-f]{6}$/i.test(hex) ? hex : '#0866ff';
+  if (typeof hex !== 'string' || !/^#[0-9a-f]{6}$/i.test(hex)) hex = '#0866ff';
+  activeColor = hex.toLowerCase();
+  if (state.editor) state.editor.setColor(activeColor);
+  $('custom-color').value = activeColor;
   document.querySelectorAll('.swatch').forEach((el) => {
-    el.classList.toggle('active', el.dataset.color === hex);
+    el.classList.toggle('active', el.dataset.color === activeColor);
   });
+  rememberColor(activeColor);
 }
 /** 同步工具栏高亮与编辑器工具状态：进入编辑页/切工具都走这里，保证所见即所用 */
 function syncToolUI(tool) {
-  const t = tool === 'bucket' || tool === 'eraser' ? tool : 'brush';
+  const valid = ['brush', 'bucket', 'eraser', 'eyedropper'];
+  const t = valid.includes(tool) ? tool : 'brush';
   document.querySelectorAll('.tool[data-tool]').forEach((b) => {
     b.classList.toggle('active', b.dataset.tool === t);
   });
+  if (t !== 'eyedropper') state.paintTool = t;
   if (state.editor) state.editor.setTool(t);
+}
+/** 吸管取色回调：成功则选中颜色并切回上一个涂色工具，透明区只轻提示 */
+function handlePickColor(hex) {
+  if (hex) {
+    selectColor(hex);
+    toast('已吸取 ' + hex + '，继续涂吧～');
+    syncToolUI(state.paintTool || 'brush');
+  } else {
+    toast('这里还没有涂色哦～');
+  }
+}
+/** 同步「防漏色」按钮激活态 */
+function syncGapButton() {
+  const b = $('btn-gap');
+  if (!b) return;
+  b.classList.toggle('active', !!state.gapClose);
+  b.setAttribute('aria-pressed', state.gapClose ? 'true' : 'false');
+}
+/** 首次进入编辑页的轻提示（localStorage 记忆，失败不阻塞） */
+function maybeShowEditorHint() {
+  if (lsGet('hint_seen', '') === '1') return;
+  lsSet('hint_seen', '1');
+  setTimeout(() => toast('单指涂色 | 双指缩放拖动 | 点 1× 可一键复位'), 350);
+}
+/** 笔刷尺寸预览圈：拖动滑杆时中央浮现，直径随 size×zoom 变化，400ms 后淡出 */
+let sizeHintTimer = null;
+function showSizeHint(size) {
+  const el = $('size-hint');
+  if (!el) return;
+  const d = Math.max(6, Math.round(size * state.zoom));
+  el.style.width = d + 'px';
+  el.style.height = d + 'px';
+  const isWhite = /^#ffffff$/i.test(activeColor);
+  el.style.borderColor = isWhite ? '#6b7280' : activeColor;
+  el.classList.add('show');
+  clearTimeout(sizeHintTimer);
+  sizeHintTimer = setTimeout(() => el.classList.remove('show'), 400);
 }
 
 /* ---------- 事件绑定 ---------- */
@@ -515,16 +718,35 @@ function bind() {
   $('btn-process-back').addEventListener('click', () => showScreen('home'));
   $('btn-change').addEventListener('click', () => { showScreen('home'); });
   $('btn-start-color').addEventListener('click', startColoring);
+  $('btn-download-line').addEventListener('click', downloadLineArt);
   $('threshold').addEventListener('input', (e) => {
-    $('threshold-val').textContent = e.target.value; requestRender();
+    $('threshold-val').textContent = e.target.value; clearPresetActive(); requestRender();
   });
   $('radius').addEventListener('input', (e) => {
-    $('radius-val').textContent = e.target.value; requestRender();
+    $('radius-val').textContent = e.target.value; clearPresetActive(); requestRender();
   });
   document.querySelectorAll('input[name=mode]').forEach((r) =>
-    r.addEventListener('change', requestRender));
+    r.addEventListener('change', () => { clearPresetActive(); requestRender(); }));
   const simp = document.querySelector('#simplify');
-  if (simp) simp.addEventListener('change', requestRender);
+  if (simp) simp.addEventListener('change', () => { clearPresetActive(); requestRender(); });
+  document.querySelectorAll('.preset').forEach((b) => {
+    b.addEventListener('click', () => { applyPreset(b.dataset.preset); b.blur(); });
+  });
+  // 按住对比原图：pointer 事件同时兼容手机长按与鼠标按住，不依赖 hover
+  const cmpBtn = $('btn-compare');
+  if (cmpBtn) {
+    const startCmp = (e) => {
+      if (!state.sourceImage) return;
+      if (e && e.cancelable) e.preventDefault();
+      showOriginalPreview();
+    };
+    const endCmp = () => restorePreview();
+    cmpBtn.addEventListener('pointerdown', startCmp);
+    cmpBtn.addEventListener('pointerup', endCmp);
+    cmpBtn.addEventListener('pointercancel', endCmp);
+    cmpBtn.addEventListener('pointerleave', endCmp);
+    cmpBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
 
   // 编辑页
   $('btn-editor-back').addEventListener('click', () => {
@@ -552,13 +774,21 @@ function bind() {
     if (state.editor && window.confirm('确定清空所有涂色吗？')) state.editor.clear();
   });
   $('btn-save').addEventListener('click', saveWork);
+  $('btn-gap').addEventListener('click', (e) => {
+    state.gapClose = !state.gapClose;
+    if (state.editor) state.editor.setGapClose(state.gapClose);
+    syncGapButton();
+    toast(state.gapClose ? '已开启防漏色：细小断口也能挡住' : '已关闭防漏色');
+    if (e.currentTarget && e.currentTarget.blur) e.currentTarget.blur();
+  });
   $('brush-size').addEventListener('input', (e) => {
-    if (state.editor) state.editor.setSize(parseInt(e.target.value, 10));
+    const size = parseInt(e.target.value, 10);
+    $('brush-size-val').textContent = size + 'px';
+    if (state.editor) state.editor.setSize(size);
+    showSizeHint(size);
   });
   $('custom-color').addEventListener('input', (e) => {
-    activeColor = e.target.value;
-    if (state.editor) state.editor.setColor(e.target.value);
-    document.querySelectorAll('.swatch').forEach((el) => el.classList.remove('active'));
+    selectColor(e.target.value);
   });
   $('zoom-in').addEventListener('click', () => {
     const r = $('canvas-wrap').getBoundingClientRect();
@@ -573,6 +803,34 @@ function bind() {
   // 工具栏/缩放按钮点完即失焦：避免之后按空格平移时误触发按钮
   document.querySelectorAll('.toolbar .btn, .zoom .btn').forEach((b) => {
     b.addEventListener('click', () => { try { b.blur(); } catch (_) {} });
+  });
+
+  // 桌面快捷键（纯辅助，不影响触摸；编辑页激活且焦点不在输入控件时生效）
+  window.addEventListener('keydown', (e) => {
+    if (!state.editor || !screens.editor.classList.contains('active')) return;
+    const el = document.activeElement;
+    const tag = el && el.tagName ? el.tagName : '';
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag) || (el && el.isContentEditable)) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const key = (e.key || '').toLowerCase();
+    if (mod && key === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) state.editor.redo(); else state.editor.undo();
+      return;
+    }
+    if (mod && key === 'y') { e.preventDefault(); state.editor.redo(); return; }
+    if (mod || e.altKey) return;
+    const toolByKey = { b: 'brush', g: 'bucket', e: 'eraser', i: 'eyedropper' };
+    if (toolByKey[key]) { e.preventDefault(); syncToolUI(toolByKey[key]); return; }
+    if (e.key === '[' || e.key === ']') {
+      e.preventDefault();
+      const cur = parseInt($('brush-size').value, 10) || 8;
+      const next = Math.min(40, Math.max(2, cur + (e.key === ']' ? 2 : -2)));
+      $('brush-size').value = String(next);
+      $('brush-size-val').textContent = next + 'px';
+      if (state.editor) state.editor.setSize(next);
+      showSizeHint(next);
+    }
   });
 
   bindGestures();
@@ -693,7 +951,10 @@ function bindGestures() {
 async function boot() {
   bind();
   buildSamples();
+  loadRecentColors();
   buildSwatches();
+  renderRecentColors();
+  selectColor(activeColor);
   try { await storage.initStorage(); } catch (_) {}
   refreshRecent();
 }

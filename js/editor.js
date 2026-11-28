@@ -22,7 +22,7 @@ const HISTORY_CAP = 10
 // 涂层后备像素上限：涂层后备尺寸取「底图原生像素」（保证线条清晰、导出高分辨率），
 // 上限 200 万像素以控制每张快照内存（200万×4×10 ≈ 80MB 上限）。
 const MAX_BACKING_PIXELS = 2000000
-const VALID_TOOLS = new Set(['brush', 'bucket', 'eraser'])
+const VALID_TOOLS = new Set(['brush', 'bucket', 'eraser', 'eyedropper'])
 
 function isCanvasLike(v) {
   return !!v && typeof v === 'object' && typeof v.getContext === 'function'
@@ -48,6 +48,34 @@ function hexToRgb(hex) {
 
 /* 油漆桶颜色容差：每通道最大差值，用于「同色区域换色」，也容忍轻微抗锯齿/半透明差异 */
 const BUCKET_TOLERANCE = 28
+
+/**
+ * 纯函数（零 DOM）：把线条障碍掩码做 1px 4 邻域膨胀。
+ * 用于「防漏色」：线稿有 1px 断口时，把障碍向外扩一圈把缝堵上；
+ * 因为页面用 multiply 混合，掩码变粗不会让黑线视觉变粗。
+ * @param {Uint8Array} mask 1=障碍
+ * @param {number} w
+ * @param {number} h
+ * @returns {Uint8Array} 新掩码（不修改入参）
+ */
+export function dilateMask(mask, w, h) {
+  const n = (w > 0 && h > 0) ? w * h : 0
+  const out = new Uint8Array(n)
+  if (!mask || !n) return out
+  for (let y = 0; y < h; y++) {
+    const row = y * w
+    for (let x = 0; x < w; x++) {
+      const i = row + x
+      if (!mask[i]) continue
+      out[i] = 1
+      if (x > 0) out[i - 1] = 1
+      if (x < w - 1) out[i + 1] = 1
+      if (y > 0) out[i - w] = 1
+      if (y < h - 1) out[i + w] = 1
+    }
+  }
+  return out
+}
 
 /**
  * 纯像素级油漆桶（零 DOM，可在 Node 单测）。
@@ -187,6 +215,9 @@ export class PaintEditor {
     this._container = opts.container && typeof opts.container === 'object' ? opts.container : null
     this._ctx = null
     this._lineMask = null
+    this._rawLineMask = null
+    this._gapClose = false
+    this._pickCb = null
     this._w = 0
     this._h = 0
     this._dpr = 1
@@ -260,7 +291,8 @@ export class PaintEditor {
     this._h = h
     this._dpr = w / cw
     this._lineCanvas = src
-    this._lineMask = this._buildLineMask(src)
+    this._rawLineMask = this._buildLineMask(src)
+    this._lineMask = this._gapClose ? dilateMask(this._rawLineMask, w, h) : this._rawLineMask
     this._history.reset()
     this._ready = true
     this._ctx.clearRect(0, 0, w, h)
@@ -289,6 +321,47 @@ export class PaintEditor {
     if (this._destroyed) return
     if (typeof px !== 'number' || !isFinite(px)) return
     this._size = Math.min(40, Math.max(2, px))
+  }
+
+  /**
+   * 开启/关闭「防漏色」：开启时把原始线条掩码膨胀 1px 再交给油漆桶，
+   * 可堵住线稿 1px 断口；关闭时恢复原始掩码。可重复调用。
+   * @param {boolean} enabled
+   */
+  setGapClose(enabled) {
+    if (this._destroyed) return
+    this._gapClose = !!enabled
+    if (!this._ready || !this._rawLineMask) return
+    this._lineMask = this._gapClose
+      ? dilateMask(this._rawLineMask, this._w, this._h)
+      : this._rawLineMask
+  }
+
+  /** 注册取色回调：吸管点到有效颜色时回调 '#rrggbb'，点到透明区回调 null */
+  onPick(cb) {
+    if (this._destroyed) return
+    if (typeof cb === 'function') this._pickCb = cb
+  }
+
+  /**
+   * 读取涂层指定像素的 RGBA：alpha>=16 返回 '#rrggbb'；透明或越界返回 null。
+   * @param {number} fx 涂层像素坐标
+   * @param {number} fy
+   * @returns {string|null}
+   */
+  pickColorAt(fx, fy) {
+    if (!this._ready || this._destroyed || !this._ctx) return null
+    const x = Math.floor(fx)
+    const y = Math.floor(fy)
+    if (!(x >= 0) || !(y >= 0) || x >= this._w || y >= this._h) return null
+    try {
+      const d = this._ctx.getImageData(x, y, 1, 1).data
+      if (d[3] < 16) return null
+      const hx = (v) => v.toString(16).padStart(2, '0')
+      return '#' + hx(d[0]) + hx(d[1]) + hx(d[2])
+    } catch (err) {
+      return null
+    }
   }
 
   /** 撤销：成功恢复上一个快照返回 true；不可撤销/未就绪返回 false */
@@ -456,6 +529,8 @@ export class PaintEditor {
     this._callbacks = []
     this._history.reset()
     this._lineMask = null
+    this._rawLineMask = null
+    this._pickCb = null
     this._lineCanvas = null
     this._container = null
     this._ctx = null
@@ -471,6 +546,13 @@ export class PaintEditor {
     const pt = this._toCanvasPoint(e)
     if (!pt) return
     if (e.cancelable) e.preventDefault()
+    if (this._tool === 'eyedropper') {
+      const hex = this.pickColorAt(pt.x, pt.y)
+      if (typeof this._pickCb === 'function') {
+        try { this._pickCb(hex) } catch (err) { /* 回调异常不影响编辑器 */ }
+      }
+      return
+    }
     if (this._tool === 'bucket') {
       this._bucketFill(pt.x, pt.y)
       return

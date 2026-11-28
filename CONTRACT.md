@@ -9,8 +9,8 @@
 
 ## DOM 约定（已存在于 index.html，勿改）
 
-- 处理页：`#preview-canvas`（canvas）、`#threshold`（range 1–100）、`#radius`（range .5–3 step .1）、`input[name=mode]`（radio，value `line`/`sketch`）
-- 编辑页：`#line-canvas`、`#color-canvas`（两者同尺寸叠放）、`#canvas-wrap`（父容器，可被 CSS transform 缩放）、`#stage`
+- 处理页：`#preview-canvas`（canvas）、`#threshold`（range 1–100）、`#radius`（range .5–3 step .1）、`input[name=mode]`（radio，value `line`/`sketch`）、`#simplify`（checkbox）、`.preset[data-preset]`（sharp/landscape/sketch）、`#btn-compare`、`#btn-download-line`
+- 编辑页：`#line-canvas`、`#color-canvas`（两者同尺寸叠放）、`#canvas-wrap`（父容器，可被 CSS transform 缩放）、`#stage`、`#size-hint`、`#btn-gap`、`#recent-colors`、`#brush-size-val`、`button#zoom-val`
 
 ---
 
@@ -26,7 +26,7 @@ export function denoise(rgba, w, h) -> Uint8ClampedArray // 简单去孤立点/�
 
 // DOM 包装：source 可为 HTMLImageElement / HTMLCanvasElement / ImageBitmap
 export function renderLineArt(source, opts) 
-// opts: { maxEdge=1600, radius=1.4, threshold=55, mode='line'|'sketch' }
+// opts: { maxEdge=1600, radius=1.4, threshold=55, mode='line'|'sketch', simplify=false }
 // 返回 { canvas, width, height }；canvas 为 HTMLCanvasElement，含最终图（line=白底黑线；sketch=灰度）
 ```
 
@@ -45,9 +45,12 @@ import { History } from './history.js'   // 你实现
 export class PaintEditor {
   constructor({ lineCanvas, colorCanvas, container })
   setSource(lineCanvas /*HTMLCanvasElement*/)  // 用其尺寸初始化 colorCanvas（按 devicePixelRatio），清空涂层、重置历史
-  setTool(tool /*'brush'|'bucket'|'eraser'*/)
+  setTool(tool /*'brush'|'bucket'|'eraser'|'eyedropper'*/)
   setColor(hex /*'#rrggbb'*/)
   setSize(px /*2..40 逻辑像素*/)
+  setGapClose(enabled /*boolean*/)   // 防漏色：线条掩码 1px 膨胀，堵 1px 断口
+  onPick(cb(hex /*'#rrggbb'|null*/)) // 吸管取色回调
+  pickColorAt(fx, fy) -> '#rrggbb'|null  // 读涂层像素；alpha<16/越界返回 null
   undo() -> boolean
   redo() -> boolean
   canUndo() -> boolean
@@ -64,6 +67,8 @@ export class History { constructor(cap=20) push(snapshot) canUndo() canRedo() un
 
 // 纯像素级油漆桶（可在 Node 单测，不依赖 DOM）
 export function bucketFillPixels(data, w, h, mask, seedX, seedY, target, tolerance=28) -> number
+// 纯函数：线条障碍掩码 1px 4 邻域膨胀（防漏色），可在 Node 单测
+export function dilateMask(mask, w, h) -> Uint8Array
 ```
 
 要求：
@@ -71,7 +76,8 @@ export function bucketFillPixels(data, w, h, mask, seedX, seedY, target, toleran
 - **坐标映射**：不能直接用 `offsetX`；用 `colorCanvas.getBoundingClientRect()` 反算到 canvas 像素：`x=(clientX-rect.left)/rect.width*canvas.width`。这样即使 `#canvas-wrap` 被 CSS transform（translate+scale）缩放/平移也准。
 - 画笔：Pointer Events，`pointerdown` 起笔、`pointermove` 连点 `lineTo`、`pointerup` 收笔；`lineCap=round`。**笔刷像素粗细按 `clientWidth` 换算 DPR**（`dpr = 涂层后备宽 / colorCanvas.clientWidth`），不能用 `getBoundingClientRect().width`——后者含 CSS transform scale，放大到 3× 时会让 `lineWidth` 缩成 1/3、笔触变细。
 - 橡皮：`globalCompositeOperation='destination-out'`，画完恢复 `source-over`。
-- 油漆桶：边界 = `lineMask`（lineCanvas 亮度<128 的像素）；透明连通区可填，**已涂区域可在颜色容差内直接换色**（visited 掩码防环）；用**扫描线（Span Flood Fill）**按行整段填充，语义与逐像素 4 邻域版一致但大图更快；填完边缘外扩 1px 盖住抗锯齿白边。
+- 油漆桶：边界 = `lineMask`（lineCanvas 亮度<128 的像素）；透明连通区可填，**已涂区域可在颜色容差内直接换色**（visited 掩码防环）；用**扫描线（Span Flood Fill）**按行整段填充，语义与逐像素 4 邻域版一致但大图更快；填完边缘外扩 1px 盖住抗锯齿白边。`setGapClose(true)` 时用 `dilateMask` 把障碍膨胀 1px，封住线稿细缝，multiply 混合下视觉线条不变粗。
+- 吸管：`pickColorAt` 读涂层像素，alpha>=16 返回 `#rrggbb`，否则 null；取色成功由 main 选中颜色并切回上一个涂色工具。
 - `toExportCanvas`：先白底 → 画 colorCanvas → `globalCompositeOperation='multiply'` 叠 lineCanvas → 恢复 `source-over`，保证导出与所见一致、黑线不被覆盖。
 - 撤销/重做：每笔（或每次填色/清空）结束推入 `ImageData` 快照（`ctx.getImageData`），撤销/重做时 `putImageData`；编辑器栈深 10。
 - 必须在每步操作后调用 `onStateChange` 通知按钮可用态。
